@@ -1480,7 +1480,42 @@ local function closeErrorPromptIfAny(pgui)
     return nil
 end
 
-local function walkToPosition(hrp, hum, goalPos)
+local function findAfkSafeStandPos(lobby, interactPart)
+    local pPos = interactPart.Position
+    local bestOtherPos, bestScore = nil, -1
+    if lobby then
+        for _, desc in ipairs(lobby:GetDescendants()) do
+            if desc:IsA("ProximityPrompt") and not desc:IsDescendantOf(interactPart.Parent) then
+                local holder = desc.Parent
+                if holder and holder:IsA("BasePart") then
+                    local d = (Vector3.new(holder.Position.X - pPos.X, 0, holder.Position.Z - pPos.Z)).Magnitude
+                    if d > 1 and d <= 45 then
+                        local txt = (tostring(desc.ObjectText) .. " " .. tostring(desc.ActionText)):lower()
+                        local score = (txt:find("like") or txt:find("claim")) and 1000 or (100 - d)
+                        if score > bestScore then
+                            bestScore = score
+                            bestOtherPos = holder.Position
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if bestOtherPos then
+        local away = Vector3.new(pPos.X - bestOtherPos.X, 0, pPos.Z - bestOtherPos.Z)
+        if away.Magnitude > 0.25 then
+            return pPos + away.Unit * 4.0
+        end
+    end
+    return pPos + Vector3.new(4.0, 0, 0)
+end
+
+local function flatDist(a, b)
+    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+local function walkToPosition(hrp, hum, goalPos, stopRadius)
+    local reach = stopRadius or 3.5
     local path = PathfindingService:CreatePath({
         AgentRadius = 2.2,
         AgentHeight = 5.0,
@@ -1508,7 +1543,7 @@ local function walkToPosition(hrp, hum, goalPos)
             return false
         end
 
-        if (hrp.Position - goalPos).Magnitude <= 9.5 then
+        if flatDist(hrp.Position, goalPos) <= reach then
             return true
         end
 
@@ -1522,12 +1557,10 @@ local function walkToPosition(hrp, hum, goalPos)
         local lastProgressAt = wpStart
 
         while state.alive and cfg.enabled and hrp.Parent and hum.Parent do
-            local distGoal = (hrp.Position - goalPos).Magnitude
-            if distGoal <= 9.5 then
+            if flatDist(hrp.Position, goalPos) <= reach then
                 return true
             end
-            local distWp = Vector3.new(wp.Position.X - hrp.Position.X, 0, wp.Position.Z - hrp.Position.Z).Magnitude
-            if distWp <= 4.0 then
+            if flatDist(hrp.Position, wp.Position) <= 3.0 then
                 break
             end
 
@@ -1548,7 +1581,7 @@ local function walkToPosition(hrp, hum, goalPos)
         end
     end
 
-    return hrp.Parent ~= nil and (hrp.Position - goalPos).Magnitude <= 12.0
+    return hrp.Parent ~= nil and flatDist(hrp.Position, goalPos) <= (reach + 2.5)
 end
 
 local function runMainLobbyLoop()
@@ -1576,26 +1609,37 @@ local function runMainLobbyLoop()
         if actionPrompt and interactPart and hrp and hum then
             local tpBtn = pgui and findTeleportAfkButton(pgui)
             if not tpBtn then
-                local dest = interactPart.Position + Vector3.new(0, 0, 5)
-                if (hrp.Position - interactPart.Position).Magnitude > 11.0 then
+                local dest = findAfkSafeStandPos(lobby, interactPart)
+                if flatDist(hrp.Position, dest) > 4.2 then
                     state.status = "Walking to AFK portal..."
                     pushHistory("Walking to AFK portal...", "WALK")
                     renderHistory()
-                    walkToPosition(hrp, hum, dest)
+                    walkToPosition(hrp, hum, dest, 3.0)
                     task.wait(0.25)
                 end
 
-                if hrp.Parent and (hrp.Position - interactPart.Position).Magnitude <= 14.5 then
+                local maxAct = (actionPrompt.MaxActivationDistance and actionPrompt.MaxActivationDistance > 0)
+                    and actionPrompt.MaxActivationDistance or 10
+                if hrp.Parent and flatDist(hrp.Position, interactPart.Position) <= math.max(maxAct, 8.5) then
                     state.status = "Opening AFK prompt..."
                     if type(fireproximityprompt) == "function" then
                         pcall(fireproximityprompt, actionPrompt)
-                    elseif type(getconnections) == "function" then
-                        for _, c in ipairs(getconnections(actionPrompt.Triggered)) do
-                            pcall(function() c:Fire() end)
-                        end
+                    else
+                        pcall(function()
+                            actionPrompt:InputHoldBegin()
+                            task.wait((actionPrompt.HoldDuration or 0) + 0.15)
+                            actionPrompt:InputHoldEnd()
+                        end)
                     end
                     task.wait(0.6)
                     tpBtn = pgui and findTeleportAfkButton(pgui)
+                    if not tpBtn and type(getconnections) == "function" then
+                        for _, c in ipairs(getconnections(actionPrompt.Triggered)) do
+                            pcall(function() c:Fire() end)
+                        end
+                        task.wait(0.5)
+                        tpBtn = pgui and findTeleportAfkButton(pgui)
+                    end
                 end
             end
 
