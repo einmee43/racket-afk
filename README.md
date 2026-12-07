@@ -1,6 +1,6 @@
-# NOVA AFK (Racket Rivals)
+# NOVA  (Racket Rivals)
 
-Monochrome AFK 30-minute cycler for Racket Rivals.
+ AFK 30-minute for Racket Rivals.
 
 ## Loadstring (One-Liner)
 
