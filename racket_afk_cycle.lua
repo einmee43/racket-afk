@@ -1575,7 +1575,63 @@ local function dismissModalButton(btn, container, pgui)
         end
         task.wait(0.18)
     end
+    if not container or not container.Parent or not isPopupFrameVisible(container, pgui) then
+        return true
+    end
+    -- CoreGui / Roact modal fallback: select CloseButton, press Return, then clear selection
+    pcall(function()
+        GuiService.SelectedObject = btn
+        task.wait(0.05)
+        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+        task.wait(0.05)
+        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+        task.wait(0.1)
+    end)
+    pcall(function() GuiService.SelectedObject = nil end)
+    pcall(function() GuiService.SelectedCoreObject = nil end)
+    task.wait(0.18)
     return (not container.Parent) or (not isPopupFrameVisible(container, pgui))
+end
+
+local function closeCoreBlockingPopups()
+    local closed = 0
+    local okCg, coreGui = pcall(function() return game:GetService("CoreGui") end)
+    local rg = okCg and coreGui and coreGui:FindFirstChild("RobloxGui")
+    if not rg or not rg.Enabled then return 0 end
+
+    for _, ch in ipairs(rg:GetChildren()) do
+        local nm = ch.Name:lower()
+        if nm == "eventsinexperienceroot" or nm:find("experienceevent") or nm:find("eventmodal")
+            or nm:find("inexperiencenotification") then
+            local pr = ch:FindFirstChild("Prompt", true) or ch
+            if pr and isPopupFrameVisible(pr, coreGui) then
+                local closeBtn = findPopupCloseButton(pr, coreGui)
+                if closeBtn then
+                    local titleLbl = pr:FindFirstChild("TitleText", true)
+                    local titleTxt = (titleLbl and titleLbl:IsA("TextLabel") and titleLbl.Text ~= "" and titleLbl.Text) or ch.Name
+                    state.status = "Closing popup (" .. titleTxt .. ")..."
+                    pushHistory("Closed popup: " .. titleTxt, "SYS")
+                    renderHistory()
+                    pcall(function()
+                        GuiService.SelectedObject = closeBtn
+                        task.wait(0.05)
+                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+                        task.wait(0.05)
+                        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+                        task.wait(0.1)
+                    end)
+                    pcall(function() GuiService.SelectedObject = nil end)
+                    pcall(function() GuiService.SelectedCoreObject = nil end)
+                    task.wait(0.25)
+                    if isPopupFrameVisible(pr, coreGui) then
+                        dismissModalButton(closeBtn, pr, coreGui)
+                    end
+                    closed += 1
+                end
+            end
+        end
+    end
+    return closed
 end
 
 local function closeBlockingPopups(pgui)
@@ -1650,6 +1706,10 @@ local function closeBlockingPopups(pgui)
                 end
             end
         end
+
+        local coreClosed = closeCoreBlockingPopups()
+        closedThisPass += coreClosed
+        totalClosed += coreClosed
 
         if closedThisPass == 0 then
             break
@@ -1819,9 +1879,15 @@ local function runMainLobbyLoop()
                     tpBtn = pgui and findTeleportAfkButton(pgui)
                     if not tpBtn and type(getconnections) == "function" then
                         for _, c in ipairs(getconnections(actionPrompt.Triggered)) do
-                            pcall(function() c:Fire() end)
+                            pcall(function() c:Fire(lp) end)
+                            if type(debug) == "table" and type(debug.getupvalues) == "function" and c.Function then
+                                local okU, ups = pcall(debug.getupvalues, c.Function)
+                                if okU and type(ups) == "table" and type(ups[1]) == "table" and type(ups[1].Function) == "function" then
+                                    pcall(ups[1].Function)
+                                end
+                            end
                         end
-                        task.wait(0.5)
+                        task.wait(0.6)
                         tpBtn = pgui and findTeleportAfkButton(pgui)
                     end
                 end
