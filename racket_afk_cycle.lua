@@ -18,7 +18,7 @@ local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 
-local MAIN_PLACE_ID = 90906407195271
+local MAIN_PLACE_ID = 80707338839740
 local AFK_PLACE_ID = 82492382424045
 local CFG_FILE = "racket_afk_cycle_cfg.json"
 
@@ -1480,6 +1480,185 @@ local function closeErrorPromptIfAny(pgui)
     return nil
 end
 
+local POPUP_IGNORE_SCREENGUIS = {
+    PROMPT = true,
+    PAGES = true,
+    INPUT_BUTTONS = true,
+    HoopShotGui = true,
+    ROBLUXPURCHASE = true,
+    TouchGui = true,
+    Chat = true,
+    BubbleChat = true,
+    Freecam = true,
+    NovaAfkMonoGui = true,
+}
+
+local function isPopupFrameVisible(obj, pgui)
+    local cur = obj
+    while cur and cur ~= pgui do
+        if cur:IsA("ScreenGui") then
+            if not cur.Enabled then return false end
+        elseif cur:IsA("GuiObject") then
+            if not cur.Visible then return false end
+        end
+        cur = cur.Parent
+    end
+    return cur == pgui
+end
+
+local function isCloseButtonMatch(btn, pgui)
+    if not btn:IsA("GuiButton") then return false end
+    if btn.Name == "InputSinker" then return false end
+    if btn.AbsoluteSize.X < 6 or btn.AbsoluteSize.Y < 6 then return false end
+    if not isPopupFrameVisible(btn, pgui) then return false end
+    local nm = btn.Name:lower()
+    if nm:find("close") or nm:find("exit") or nm:find("dismiss") or nm:find("skip")
+        or nm == "back" or nm == "cancel" or nm == "no" or nm == "nobutton" or nm == "later" then
+        return true
+    end
+    local txt = ""
+    if btn:IsA("TextButton") then
+        txt = btn.Text or ""
+    else
+        for _, ch in ipairs(btn:GetChildren()) do
+            if ch:IsA("TextLabel") and ch.Visible and ch.Text ~= "" then
+                txt = ch.Text
+                break
+            end
+        end
+    end
+    local upper = txt:gsub("%s+", ""):upper()
+    return upper == "X" or upper == "×" or upper == "CLOSE" or upper == "SKIP"
+        or upper == "CANCEL" or upper == "LATER" or upper == "NOTHANKS"
+end
+
+local function findPopupCloseButton(container, pgui)
+    local fallback = nil
+    for _, desc in ipairs(container:GetDescendants()) do
+        if isCloseButtonMatch(desc, pgui) then
+            local nm = desc.Name:lower()
+            if nm:find("close") or nm:find("exit") then
+                return desc
+            end
+            fallback = fallback or desc
+        end
+    end
+    return fallback
+end
+
+local function dismissModalButton(btn, container, pgui)
+    pressButtonReliable(btn)
+    task.wait(0.18)
+    if not container or not container.Parent or not isPopupFrameVisible(container, pgui) then
+        return true
+    end
+    if type(getconnections) == "function" then
+        local inset = getScreenInset()
+        local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
+        local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + inset.Y
+        local fakeInput = {
+            UserInputType = Enum.UserInputType.MouseButton1,
+            UserInputState = Enum.UserInputState.Begin,
+            Position = Vector3.new(cx, cy, 0),
+        }
+        for _, sigName in ipairs({"InputBegan", "Activated", "MouseButton1Click", "MouseButton1Down"}) do
+            local ok, list = pcall(getconnections, btn[sigName])
+            if ok and list then
+                for _, c in ipairs(list) do
+                    if sigName == "InputBegan" then
+                        pcall(function() c:Fire(fakeInput) end)
+                    else
+                        pcall(function() c:Fire() end)
+                    end
+                end
+            end
+        end
+        task.wait(0.18)
+    end
+    return (not container.Parent) or (not isPopupFrameVisible(container, pgui))
+end
+
+local function closeBlockingPopups(pgui)
+    if not pgui or game.PlaceId == AFK_PLACE_ID then return 0 end
+    local totalClosed = 0
+    for _ = 1, 4 do
+        local closedThisPass = 0
+        local promptFolder = pgui:FindFirstChild("PROMPT")
+        if promptFolder then
+            for _, child in ipairs(promptFolder:GetChildren()) do
+                if child:IsA("GuiObject") and child.Visible and child.AbsoluteSize.X >= 120 and child.AbsoluteSize.Y >= 80 then
+                    local skip = false
+                    if child.Name:find("PromptAfkLeave_") then
+                        skip = true
+                    elseif child.Name:find("PromptDefault_") then
+                        local msg = child:FindFirstChild("MessageLabel", true)
+                        if msg and msg:IsA("TextLabel") and msg.Text:upper():find("AFK") then
+                            skip = true
+                        end
+                    end
+                    if not skip then
+                        local closeBtn = findPopupCloseButton(child, pgui)
+                        if closeBtn then
+                            state.status = "Closing popup (" .. child.Name .. ")..."
+                            pushHistory("Closed popup: " .. child.Name, "SYS")
+                            renderHistory()
+                            dismissModalButton(closeBtn, child, pgui)
+                            closedThisPass += 1
+                            totalClosed += 1
+                        end
+                    end
+                end
+            end
+        end
+
+        local pages = pgui:FindFirstChild("PAGES")
+        if pages then
+            for _, child in ipairs(pages:GetChildren()) do
+                if child:IsA("GuiObject") and child.Visible and child.AbsoluteSize.X >= 180 and child.AbsoluteSize.Y >= 120 then
+                    local closeBtn = findPopupCloseButton(child, pgui)
+                    if closeBtn then
+                        state.status = "Closing page (" .. child.Name .. ")..."
+                        pushHistory("Closed popup: " .. child.Name, "SYS")
+                        renderHistory()
+                        dismissModalButton(closeBtn, child, pgui)
+                        closedThisPass += 1
+                        totalClosed += 1
+                    end
+                end
+            end
+        end
+
+        for _, sg in ipairs(pgui:GetChildren()) do
+            if sg:IsA("ScreenGui") and sg.Enabled and not POPUP_IGNORE_SCREENGUIS[sg.Name] then
+                for _, child in ipairs(sg:GetChildren()) do
+                    if child:IsA("GuiObject") and child.Visible and child.AbsoluteSize.X >= 180 and child.AbsoluteSize.Y >= 120 then
+                        local nm = (sg.Name .. "_" .. child.Name):lower()
+                        if nm:find("popup") or nm:find("modal") or nm:find("event") or nm:find("news")
+                            or nm:find("update") or nm:find("daily") or nm:find("reward") or nm:find("shop")
+                            or nm:find("offer") or nm:find("bundle") or nm:find("notice") or nm:find("announce") then
+                            local closeBtn = findPopupCloseButton(child, pgui)
+                            if closeBtn then
+                                state.status = "Closing popup (" .. sg.Name .. ")..."
+                                pushHistory("Closed popup: " .. sg.Name .. "." .. child.Name, "SYS")
+                                renderHistory()
+                                dismissModalButton(closeBtn, child, pgui)
+                                closedThisPass += 1
+                                totalClosed += 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if closedThisPass == 0 then
+            break
+        end
+        task.wait(0.25)
+    end
+    return totalClosed
+end
+
 local function findAfkSafeStandPos(lobby, interactPart)
     local pPos = interactPart.Position
     local bestOtherPos, bestScore = nil, -1
@@ -1587,7 +1766,10 @@ end
 local function runMainLobbyLoop()
     state.status = "In Main Lobby, waiting to walk to AFK..."
     local pgui = lp:WaitForChild("PlayerGui", 30)
-    task.wait(3.0)
+    task.wait(1.5)
+    closeBlockingPopups(pgui)
+    task.wait(1.5)
+    closeBlockingPopups(pgui)
 
     while state.alive and game.PlaceId ~= AFK_PLACE_ID do
         if not cfg.enabled then
@@ -1596,6 +1778,7 @@ local function runMainLobbyLoop()
             continue
         end
 
+        closeBlockingPopups(pgui)
         state.status = "Finding AFK Machine..."
         local lobby = workspace:FindFirstChild("Lobby")
         local afkMachine = lobby and lobby:FindFirstChild("AFKTeleportMachine")
@@ -1621,6 +1804,7 @@ local function runMainLobbyLoop()
                 local maxAct = (actionPrompt.MaxActivationDistance and actionPrompt.MaxActivationDistance > 0)
                     and actionPrompt.MaxActivationDistance or 10
                 if hrp.Parent and flatDist(hrp.Position, interactPart.Position) <= math.max(maxAct, 8.5) then
+                    closeBlockingPopups(pgui)
                     state.status = "Opening AFK prompt..."
                     if type(fireproximityprompt) == "function" then
                         pcall(fireproximityprompt, actionPrompt)
@@ -1660,6 +1844,7 @@ local function runMainLobbyLoop()
                 end
             else
                 local errTxt = pgui and closeErrorPromptIfAny(pgui)
+                if pgui then closeBlockingPopups(pgui) end
                 state.status = errTxt and ("Blocked: " .. errTxt) or "Retrying AFK prompt..."
                 task.wait(3.0)
             end
